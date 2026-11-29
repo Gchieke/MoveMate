@@ -83,6 +83,7 @@
     <div class="card">
       <h2>What should neighbors call you?</h2>
       <label>Display name<input id="ob-name" placeholder="e.g. George" maxlength="40"></label>
+      <label>ZIP code <small>(neighbors are grouped by ZIP — you'll join everyone in yours)</small><input id="ob-zip" inputmode="numeric" autocomplete="postal-code" placeholder="e.g. 21001" maxlength="5"></label>
       <label>Mobile number <small>(optional — for urgent SMS alerts)</small><input id="ob-phone" type="tel" placeholder="+1 555 010 2030" autocomplete="tel"></label>
       <label class="roleline"><input type="checkbox" id="ob-sms"> Text me about urgent same-day moves</label>
       <button id="btn-save-name" class="primary">Continue</button>
@@ -93,7 +94,12 @@
   <section id="view-onboarding-hood" class="view hidden">
     <div class="card">
       <h2>Join your neighborhood</h2>
-      <p class="muted">MoveMate works per neighborhood. Create one and share the invite code, or join with a code from a neighbor.</p>
+      <p class="muted">Neighbors are grouped by ZIP code. Enter yours to join your ZIP's neighborhood — or create / join with an invite code below.</p>
+      <div>
+        <h3>Find by ZIP</h3>
+        <label>ZIP code<input id="hood-zip" inputmode="numeric" autocomplete="postal-code" placeholder="e.g. 21001" maxlength="5"></label>
+        <button id="btn-zip-hood" class="primary">Find my neighborhood</button>
+      </div>
       <div class="two">
         <div>
           <h3>Create</h3>

@@ -16,12 +16,16 @@ create table neighborhoods (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   invite_code text unique not null,
+  zip text,
   created_at timestamptz default now()
 );
+-- One neighborhood per ZIP code (ZIP neighborhoods are auto-created at signup).
+create unique index neighborhoods_zip_unique on neighborhoods (zip) where zip is not null;
 
 create table profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null,
+  zip text,
   neighborhood_id uuid references neighborhoods(id) on delete set null,
   created_at timestamptz default now()
 );

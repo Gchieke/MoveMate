@@ -73,6 +73,7 @@ function wireEvents() {
   $("btn-signin").onclick = () => handleAuth("signin");
   $("btn-signup").onclick = () => handleAuth("signup");
   $("btn-save-name").onclick = saveDisplayName;
+  $("btn-zip-hood").onclick = joinByZip;
   $("btn-create-hood").onclick = createNeighborhood;
   $("btn-join-hood").onclick = joinNeighborhood;
   $("btn-post-move").onclick = postMove;
@@ -161,13 +162,47 @@ async function loadContactPrefs() {
 async function saveDisplayName() {
   const name = $("ob-name").value.trim();
   if (!name) return toast("Enter a display name");
+  const zip = $("ob-zip").value.trim();
+  if (!/^\d{5}$/.test(zip)) return toast("Enter your 5-digit ZIP code so we can match you with neighbors.");
   const phone = $("ob-phone").value.trim();
   const sms = $("ob-sms").checked;
   if (sms && !phone) return toast("Add your mobile number to get SMS alerts.");
-  const { error } = await sb.from("profiles").insert({ id: session.user.id, display_name: name });
+  const { error } = await sb.from("profiles").insert({ id: session.user.id, display_name: name, zip });
   if (error) return toast(error.message);
   const res = await saveContactPrefs(phone, sms);
   if (res.error) return toast(res.error.message);
+  const nb = await groupByZip(zip);
+  if (nb.error) return toast(nb.error.message);
+  route();
+}
+
+/* Find the neighborhood for a ZIP, creating it if this user is the first
+   from that ZIP. One neighborhood per ZIP (unique index on zip). */
+async function groupByZip(zip) {
+  let { data: nb } = await sb.from("neighborhoods").select("*").eq("zip", zip).maybeSingle();
+  if (!nb) {
+    const ins = await sb.from("neighborhoods")
+      .insert({ name: `Neighbors of ${zip}`, invite_code: genCode(), zip })
+      .select("*").single();
+    if (ins.error) {
+      // Lost a race with another first signup from this ZIP — join theirs.
+      const again = await sb.from("neighborhoods").select("*").eq("zip", zip).maybeSingle();
+      if (!again.data) return { error: ins.error };
+      nb = again.data;
+    } else nb = ins.data;
+  }
+  const { error } = await sb.from("profiles").update({ neighborhood_id: nb.id }).eq("id", session.user.id);
+  if (error) return { error };
+  return { data: nb };
+}
+
+async function joinByZip() {
+  const zip = $("hood-zip").value.trim();
+  if (!/^\d{5}$/.test(zip)) return setMsg("hood-msg", "Enter a 5-digit ZIP code.", false);
+  setMsg("hood-msg", "Finding your neighbors…", true);
+  const res = await groupByZip(zip);
+  if (res.error) return setMsg("hood-msg", res.error.message, false);
+  setMsg("hood-msg", `Welcome to ${res.data.name}!`, true);
   route();
 }
 
