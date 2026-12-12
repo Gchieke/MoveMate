@@ -418,9 +418,10 @@ async function openMove(id) {
     ${m.description ? `<p>${esc(m.description)}</p>` : ""}
     <h3>Help needed</h3>
     ${needRows}
-    ${isCreator && m.status === "open" ? `<div class="row">
-      <button class="primary sm" id="btn-complete">Mark completed ✓</button>
-      <button class="danger sm" id="btn-cancel-move">Cancel move</button></div>` : ""}
+    ${isCreator ? `<div class="row">
+      ${m.status === "open" ? `<button class="primary sm" id="btn-complete">Mark completed ✓</button>
+      <button class="danger sm" id="btn-cancel-move">Cancel move</button>` : ""}
+      <button class="danger sm" id="btn-delete-move">Delete move</button></div>` : ""}
     ${m.status !== "open" ? `<p><span class="pill">Status: ${esc(m.status)}</span></p>` : ""}
     ${!isCreator ? `<hr><h3>Safety</h3>
       <p class="muted small">Posted by ${esc(creatorProfile?.display_name || "a neighbor")}. Report inappropriate content or block this neighbor.</p>
@@ -444,6 +445,18 @@ async function openMove(id) {
   if (bc) bc.onclick = () => setStatus(id, "completed");
   const bx = $("btn-cancel-move");
   if (bx) bx.onclick = () => { if (confirm("Cancel this move? Helpers will see it as cancelled.")) setStatus(id, "cancelled"); };
+  const bd = $("btn-delete-move");
+  if (bd) bd.onclick = () => deleteMove(id);
+}
+
+async function deleteMove(moveId) {
+  if (!confirm("Permanently delete this move and its address and volunteer signups? This cannot be undone.")) return;
+  const { data, error } = await sb.from("moves").delete()
+    .eq("id", moveId).eq("created_by", session.user.id).select("id");
+  if (error) return toast("Delete failed: " + error.message);
+  if (!data?.length) return toast("This move could not be deleted.");
+  toast("Move deleted.");
+  switchTab("mine");
 }
 
 async function volunteer(moveId, role) {
@@ -543,7 +556,8 @@ async function loadMine() {
       <span class="pill">${esc(m.status)}</span></div>
       <h3>${esc(m.title)}</h3>
       <p class="muted">${esc(fmtDate(m.move_date))} · ${esc(m.time_window)}</p>
-      <button class="primary sm view-btn" data-id="${m.id}">Open</button>
+      <div class="row"><button class="primary sm view-btn" data-id="${m.id}">Open</button>
+      <button class="danger sm delete-move-btn" data-id="${m.id}">Delete move</button></div>
     </div>`).join("");
 
   const helping = (sgs || []).filter((s) => s.moves).map((s) => `
@@ -574,4 +588,5 @@ async function loadMine() {
   list.innerHTML = `<h3>Moves I posted</h3>${posted || '<p class="muted">None yet.</p>'}
     <h3>Moves I'm helping with</h3>${helping || '<p class="muted">None yet — find a move and volunteer! 🙌</p>'}`;
   list.querySelectorAll(".view-btn").forEach((b) => (b.onclick = () => openMove(b.dataset.id)));
+  list.querySelectorAll(".delete-move-btn").forEach((b) => (b.onclick = () => deleteMove(b.dataset.id)));
 }
