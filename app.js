@@ -52,7 +52,7 @@ function setMsg(id, msg, ok) {
 
 /* ---------- state ---------- */
 let session = null, profile = null, neighborhood = null;
-let channel = null, feedCache = [];
+let channel = null, feedCache = [], blockedIds = new Set();
 
 /* ---------- boot ---------- */
 init();
@@ -87,6 +87,7 @@ function wireEvents() {
     if (error) return setMsg("alerts-msg", error.message, false);
     setMsg("alerts-msg", "Alert settings saved ✓", true);
   };
+  $("btn-delete-account").onclick = deleteAccount;
   $("btn-back").onclick = () => {
     $("tab-detail").classList.add("hidden");
     switchTab("feed");
@@ -105,6 +106,7 @@ async function route() {
   if (!profile.neighborhood_id) { setUserChip(); showOnly("view-onboarding-hood"); return; }
   const { data: nb } = await sb.from("neighborhoods").select("*").eq("id", profile.neighborhood_id).maybeSingle();
   neighborhood = nb;
+  await loadBlockedUsers();
   setUserChip();
   $("hood-name-label").textContent = neighborhood ? neighborhood.name : "";
   $("hood-code-label").textContent = neighborhood ? neighborhood.invite_code : "";
@@ -157,6 +159,64 @@ async function saveContactPrefs(phone, smsOptIn) {
 async function loadContactPrefs() {
   const { data } = await sb.from("contact_prefs").select("*").eq("user_id", session.user.id).maybeSingle();
   return data;
+}
+
+async function loadBlockedUsers() {
+  blockedIds = new Set();
+  if (!session) return;
+  const { data, error } = await sb.from("user_blocks")
+    .select("blocked_id").eq("blocker_id", session.user.id);
+  if (!error) blockedIds = new Set((data || []).map((b) => b.blocked_id));
+}
+
+async function reportContent(moveId, reportedUserId) {
+  const reason = prompt("Why are you reporting this? (spam, harassment, unsafe request, false information, or other)");
+  if (!reason?.trim()) return;
+  const details = prompt("Add any details for the MoveMate team (optional):") || "";
+  const { error } = await sb.from("content_reports").insert({
+    reporter_id: session.user.id,
+    reported_user_id: reportedUserId || null,
+    move_id: moveId || null,
+    reason: reason.trim().slice(0, 120),
+    details: details.trim().slice(0, 1000) || null,
+  });
+  if (error) return toast("Report failed: " + error.message);
+  toast("Report sent. The MoveMate team will review it.");
+}
+
+async function blockUser(userId, displayName) {
+  if (!userId || userId === session.user.id) return;
+  if (!confirm(`Block ${displayName || "this neighbor"}? Their moves will be hidden from your feed. You can unblock them in My activity.`)) return;
+  const { error } = await sb.from("user_blocks").upsert({
+    blocker_id: session.user.id,
+    blocked_id: userId,
+  });
+  if (error) return toast("Block failed: " + error.message);
+  blockedIds.add(userId);
+  toast("Neighbor blocked. Their moves are now hidden.");
+  switchTab("feed");
+}
+
+async function unblockUser(userId) {
+  const { error } = await sb.from("user_blocks").delete()
+    .eq("blocker_id", session.user.id).eq("blocked_id", userId);
+  if (error) return toast("Unblock failed: " + error.message);
+  blockedIds.delete(userId);
+  toast("Neighbor unblocked.");
+  loadMine();
+}
+
+async function deleteAccount() {
+  if (!confirm("Permanently delete your MoveMate account and all associated data? This cannot be undone.")) return;
+  const typed = prompt('Type DELETE to confirm permanent account deletion:');
+  if (typed !== "DELETE") return setMsg("account-msg", "Account deletion cancelled.", false);
+  setMsg("account-msg", "Deleting your account…", true);
+  const { error } = await sb.functions.invoke("delete-account", { body: {} });
+  if (error) return setMsg("account-msg", "Deletion failed: " + error.message, false);
+  await sb.auth.signOut();
+  profile = null; neighborhood = null; blockedIds = new Set();
+  toast("Your MoveMate account has been deleted.");
+  route();
 }
 
 async function saveDisplayName() {
@@ -270,7 +330,7 @@ async function loadFeed() {
     .eq("status", "open")
     .order("move_date", { ascending: true });
   if (error) { list.innerHTML = `<p class="muted">Couldn't load moves: ${esc(error.message)}</p>`; return; }
-  feedCache = moves || [];
+  feedCache = (moves || []).filter((m) => !blockedIds.has(m.created_by));
   const ids = feedCache.map((m) => m.id);
   let signups = [];
   if (ids.length) {
@@ -321,6 +381,8 @@ async function openMove(id) {
   const { data: addr } = await sb.from("move_addresses").select("address_exact").eq("move_id", id).maybeSingle();
   if (addr) exact = addr.address_exact;
 
+  const { data: creatorProfile } = await sb.from("profiles")
+    .select("display_name").eq("id", m.created_by).maybeSingle();
   const { data: sgs } = await sb.from("signups")
     .select("role, user_id, profiles(display_name)").eq("move_id", id);
   const helpers = sgs || [];
@@ -331,7 +393,7 @@ async function openMove(id) {
     const vols = helpers.filter((s) => s.role === n.role);
     const mine = myRoles.has(n.role);
     const full = vols.length >= n.count;
-    const chips = vols.map((h) => `<span class="chip">${esc(h.profiles?.display_name || "Neighbor")}</span>`).join("");
+    const chips = vols.filter((h) => !blockedIds.has(h.user_id)).map((h) => `<span class="chip">${esc(h.profiles?.display_name || "Neighbor")}${h.user_id !== session.user.id ? ` <button class="link" data-block-user="${h.user_id}" data-block-name="${esc(h.profiles?.display_name || "Neighbor")}">Block</button>` : ""}</span>`).join("");
     let btn = "";
     if (m.status === "open") {
       btn = mine
@@ -360,10 +422,23 @@ async function openMove(id) {
       <button class="primary sm" id="btn-complete">Mark completed ✓</button>
       <button class="danger sm" id="btn-cancel-move">Cancel move</button></div>` : ""}
     ${m.status !== "open" ? `<p><span class="pill">Status: ${esc(m.status)}</span></p>` : ""}
+    ${!isCreator ? `<hr><h3>Safety</h3>
+      <p class="muted small">Posted by ${esc(creatorProfile?.display_name || "a neighbor")}. Report inappropriate content or block this neighbor.</p>
+      <div class="row">
+        <button class="danger sm" id="btn-report-move">Report this move</button>
+        <button class="danger sm" id="btn-block-organizer">Block organizer</button>
+      </div>` : ""}
   </div>`;
 
   body.querySelectorAll("[data-act]").forEach((b) => {
     b.onclick = () => (b.dataset.act === "volunteer" ? volunteer(id, b.dataset.role) : withdraw(id, b.dataset.role));
+  });
+  const br = $("btn-report-move");
+  if (br) br.onclick = () => reportContent(id, m.created_by);
+  const bb = $("btn-block-organizer");
+  if (bb) bb.onclick = () => blockUser(m.created_by, creatorProfile?.display_name);
+  body.querySelectorAll("[data-block-user]").forEach((b) => {
+    b.onclick = () => blockUser(b.dataset.blockUser, b.dataset.blockName);
   });
   const bc = $("btn-complete");
   if (bc) bc.onclick = () => setStatus(id, "completed");
@@ -480,6 +555,22 @@ async function loadMine() {
       <button class="primary sm view-btn" data-id="${s.moves.id}">Open</button>
     </div>`).join("");
 
+  const blockedBox = $("blocked-list");
+  if (blockedBox) {
+    if (!blockedIds.size) {
+      blockedBox.innerHTML = `<p class="muted">No blocked neighbors.</p>`;
+    } else {
+      const { data: blockedProfiles } = await sb.from("profiles")
+        .select("id, display_name").in("id", [...blockedIds]);
+      const names = new Map((blockedProfiles || []).map((p) => [p.id, p.display_name]));
+      blockedBox.innerHTML = `<h4>Blocked neighbors</h4>` + [...blockedIds].map((id) =>
+        `<div class="need"><span>${esc(names.get(id) || "Neighbor")}</span><button class="link" data-unblock="${id}">Unblock</button></div>`
+      ).join("");
+      blockedBox.querySelectorAll("[data-unblock]").forEach((b) => {
+        b.onclick = () => unblockUser(b.dataset.unblock);
+      });
+    }
+  }
   list.innerHTML = `<h3>Moves I posted</h3>${posted || '<p class="muted">None yet.</p>'}
     <h3>Moves I'm helping with</h3>${helping || '<p class="muted">None yet — find a move and volunteer! 🙌</p>'}`;
   list.querySelectorAll(".view-btn").forEach((b) => (b.onclick = () => openMove(b.dataset.id)));

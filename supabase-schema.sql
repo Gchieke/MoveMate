@@ -97,12 +97,24 @@ create policy "signed-in users can create neighborhoods"
 -- ----- profiles -----
 create policy "users can read own profile"
   on profiles for select to authenticated using (id = auth.uid());
+-- Security-definer helper avoids infinite RLS recursion when the profiles
+-- policy needs the current user's neighborhood.
+create or replace function public.current_profile_neighborhood_id()
+returns uuid
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select neighborhood_id from public.profiles where id = auth.uid()
+$$;
+revoke all on function public.current_profile_neighborhood_id() from public;
+grant execute on function public.current_profile_neighborhood_id() to authenticated;
+
 create policy "users can read profiles of neighborhood members"
   on profiles for select to authenticated using (
-    neighborhood_id is not null and exists (
-      select 1 from profiles me
-      where me.id = auth.uid() and me.neighborhood_id = profiles.neighborhood_id
-    )
+    neighborhood_id is not null
+    and neighborhood_id = public.current_profile_neighborhood_id()
   );
 create policy "users can create own profile"
   on profiles for insert to authenticated with check (id = auth.uid());
@@ -167,3 +179,56 @@ create policy "users can withdraw own signups"
 create policy "users manage own contact prefs"
   on contact_prefs for all to authenticated
   using (user_id = auth.uid()) with check (user_id = auth.uid());
+-- MoveMate safety controls required for App Store review:
+-- content reports, user blocking, and profile deletion support.
+create table if not exists public.content_reports (
+  id uuid primary key default gen_random_uuid(),
+  reporter_id uuid not null references public.profiles(id) on delete cascade,
+  reported_user_id uuid references public.profiles(id) on delete set null,
+  move_id uuid references public.moves(id) on delete set null,
+  reason text not null check (char_length(reason) between 1 and 120),
+  details text check (details is null or char_length(details) <= 1000),
+  status text not null default 'open' check (status in ('open','reviewing','resolved','dismissed')),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.user_blocks (
+  blocker_id uuid not null references public.profiles(id) on delete cascade,
+  blocked_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (blocker_id, blocked_id),
+  check (blocker_id <> blocked_id)
+);
+
+alter table public.content_reports enable row level security;
+alter table public.user_blocks enable row level security;
+
+drop policy if exists "users can submit own reports" on public.content_reports;
+create policy "users can submit own reports"
+  on public.content_reports for insert to authenticated
+  with check (reporter_id = auth.uid());
+
+drop policy if exists "users can read own reports" on public.content_reports;
+create policy "users can read own reports"
+  on public.content_reports for select to authenticated
+  using (reporter_id = auth.uid());
+
+drop policy if exists "users can read own blocks" on public.user_blocks;
+create policy "users can read own blocks"
+  on public.user_blocks for select to authenticated
+  using (blocker_id = auth.uid());
+
+drop policy if exists "users can create own blocks" on public.user_blocks;
+create policy "users can create own blocks"
+  on public.user_blocks for insert to authenticated
+  with check (blocker_id = auth.uid() and blocked_id <> auth.uid());
+
+drop policy if exists "users can remove own blocks" on public.user_blocks;
+create policy "users can remove own blocks"
+  on public.user_blocks for delete to authenticated
+  using (blocker_id = auth.uid());
+
+drop policy if exists "users can delete own profile" on public.profiles;
+create policy "users can delete own profile"
+  on public.profiles for delete to authenticated
+  using (id = auth.uid());
